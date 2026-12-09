@@ -24,7 +24,7 @@ def test_mobile_is_encrypted_at_rest_and_masked_in_detail(api):
         stored = connection.execute(text("select signer_mobile_enc from sales_contracts")).scalar()
     assert stored is not None
     assert MOBILE not in stored
-    assert stored.startswith("gAAAA")
+    assert stored.startswith("v1:gAAAA")
 
 
 def test_list_never_returns_signer_identity(api):

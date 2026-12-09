@@ -1,0 +1,7 @@
+selftest: in-memory SQLite, no external database required
+PASS  AC1 generation copies all ten calc_snapshot fields :: 10/10 fields copied
+PASS  AC2 PATCH contract_total_cents returns 422 immutable_field :: status=422 code=immutable_field
+PASS  AC3 duplicate generation returns 409 contract_already_exists :: status=409 code=contract_already_exists
+PASS  AC4 expired quote returns 422 quote_expired :: status=422 code=quote_expired
+selftest: 4/4 checks passed
+SELFTEST PASS (4/4)

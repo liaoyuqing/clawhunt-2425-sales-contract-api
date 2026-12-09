@@ -7,8 +7,24 @@ import uuid
 import pytest
 from sqlalchemy.exc import IntegrityError
 
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from typing import Any
+
 from app.models import SalesContract, SalesContractAttachment
+from app.services.attachments import pick_signing_package
 from tests.helpers import headers, seed_quote, sha256_of
+
+
+def test_pick_signing_package_excludes_superseded_and_internal():
+    superseded = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    rows: list[Any] = [
+        SimpleNamespace(id="v1", type="contract_pdf", version=1, visibility="signing_package", superseded_at=superseded),
+        SimpleNamespace(id="v2", type="contract_pdf", version=2, visibility="signing_package", superseded_at=None),
+        SimpleNamespace(id="internal", type="approval_record", version=1, visibility="internal", superseded_at=None),
+    ]
+    picked = pick_signing_package(rows)
+    assert [row.id for row in picked] == ["v2"]
 
 
 def create_contract(api, actor_headers=None):

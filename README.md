@@ -8,7 +8,7 @@
 - `alembic/` 迁移脚本，`versions/0001_sales_contracts.py` 建全部表与约束。
 - `tests/` 接口与数据库测试，`tests/helpers.py` 是纯虚构的测试数据。
 - `docs/openapi.json` 导出的 OpenAPI 3.1 描述，`docs/checks/` 复跑证据。
-- `scripts/export_openapi.py` 重新导出 OpenAPI。
+- `scripts/export_openapi.py` 重新导出 OpenAPI，`scripts/selftest.py` 是无须数据库的离线自检脚本。
 
 ## 依赖
 
@@ -25,8 +25,11 @@ python -m venv .venv
 - `DATABASE_URL` SQLAlchemy 连接串，缺省时回落到进程内 SQLite（仅用于演示与单元测试）。
   PostgreSQL 驱动为 `psycopg`，口令里的 `#` 在连接串中写成 `%23`。
 - `PG16_URL` 集成测试与迁移用的 PostgreSQL 16 连接串，未设置时相关测试自动跳过。
-- `CONTRACT_ENC_KEY` 签署人手机号的 Fernet 密钥（urlsafe base64）。缺失时写签署人手机号会返回 500，
+- `CONTRACT_ENC_KEY` 签署人手机号的当前 Fernet 密钥（urlsafe base64）。缺失时写签署人手机号会返回 500，
   进程启动与只读接口不受影响。生产由密钥管理注入，仓库与文档不保存任何真实值。
+- `CONTRACT_ENC_KEYS` 可选，JSON 对象形式的密钥环，如 `{"v1":"<key>","v2":"<key>"}`，用于轮换时同时保留新旧密钥。
+- `CONTRACT_ENC_KEY_VERSION` 可选，新密文使用的密钥版本，缺省 `v1`。密文形如 `v1:<token>`，解密按前缀选密钥；
+  轮换后再写用新版本，旧数据仍可用旧密钥读取。
 - `PORT` 监听端口，缺省 8000；`UVICORN_HOST` 覆盖绑定地址。
 
 ## 运行
@@ -57,6 +60,16 @@ export PG16_URL=...
 - `funnel_outbox` 销售漏斗事件发件箱，提交后投递，`contract_id` 幂等。
 - `org_sites`、`sales_leads`、`sales_quotes` 是依赖工单的桩表，见下方对接点。
 
+## 无库自检
+
+```bash
+.venv/Scripts/python.exe scripts/selftest.py
+```
+
+只用进程内 SQLite，不读 `DATABASE_URL`，不需要 PostgreSQL。脚本通过真实 FastAPI 接口依次验证四条验收：
+生成时复制十字段、PATCH 金额字段返回 422、同报价重复生成返回 409、过期报价返回 422。
+预期输出 4 行 PASS、`selftest: 4/4 checks passed` 与 `SELFTEST PASS (4/4)`，退出码 0；任一失败打印 FAIL 并以 1 退出。
+
 ## 测试
 
 ```bash
@@ -64,15 +77,17 @@ export PG16_URL=...
 .venv/Scripts/python.exe -m pytest -q -m pg
 ```
 
-不带数据库时预期输出为 `69 passed, 4 skipped`，跳过的是四个 `pg` 标记用例；
-设置 `PG16_URL` 后预期输出为 `73 passed`，并发编号与迁移往返同时被覆盖。
+不带数据库时预期输出为 `76 passed, 4 skipped`，跳过的是四个 `pg` 标记用例；
+设置 `PG16_URL` 后预期输出为 `80 passed`，并发编号与迁移往返同时被覆盖。
 
 逐文件覆盖
 
 - `tests/test_generation.py` 生成、快照复制、重复 409、过期 422、三边界、月序号重置、改版后合同不变。
 - `tests/test_patch.py` 十个冻结字段逐个 422、签署人可改、非草稿 409、未知字段 422。
 - `tests/test_void.py` 角色并集、原因 2 至 200、签署与二次作废 409、跨会所 404 同体。
-- `tests/test_attachments.py` 版本替代、签署包过滤、重复版本被数据库拒绝、同摘要跨合同允许。
+- `tests/test_attachments.py` 版本替代、签署包过滤、重复版本被数据库拒绝、同摘要跨合同允许；
+  其中 `test_pick_signing_package_excludes_superseded_and_internal` 直接对纯函数断言旧版与内部附件不会进入签署包。
+- `tests/test_crypto_keys.py` 密文带 `v1:` 前缀、轮换后旧密文可读、旧的无前缀密文可读、未知版本与缺密钥报错。
 - `tests/test_scope.py` 业务员、会所负责人、管理员三档数据范围与组织墙。
 - `tests/test_funnel.py` 线索从 quoting 推进到 contracting、非 quoting 跳过、失败时不产生事件。
 - `tests/test_secure_fields.py` 手机号库内密文、详情仅掩码、列表不含签署人字段。
@@ -83,10 +98,10 @@ export PG16_URL=...
 类型检查
 
 ```bash
-.venv/Scripts/python.exe -m mypy app
+.venv/Scripts/python.exe -m mypy app scripts
 ```
 
-预期输出 `Success: no issues found in 20 source files`。
+预期输出 `Success: no issues found in 23 source files`。
 
 ## 接口
 
@@ -129,6 +144,14 @@ export PG16_URL=...
 
 签署人手机号用 Fernet 加密后写入 `signer_mobile_enc`，数据库无明文；详情接口只返回掩码，
 列表接口不返回任何签署人字段。日志与错误体不打印手机号或密文。
+
+密文带密钥版本前缀（如 `v1:<token>`），解密时按前缀从密钥环选密钥；密钥环通过 `CONTRACT_ENC_KEYS` 注入，
+新写入使用 `CONTRACT_ENC_KEY_VERSION` 指向的当前密钥，因此可以在不重写旧数据的前提下轮换密钥。
+测试使用进程内生成的临时密钥，真实密钥只从环境变量读取，仓库与日志不含密钥材料。
+
+附件签署包只由纯函数 `pick_signing_package` 选出：仅保留 `visibility=signing_package` 且 `superseded_at` 为空的记录，
+按类型与版本倒序排列；接口在 `view=signing_package` 时只调用该函数，旧版本与内部归档不会进入签署包。
+
 
 ## OpenAPI
 
